@@ -382,6 +382,9 @@
   .qa-tab .qa-tab-badge { background: #e08a2e; color: #fff; border-radius: 10px; font-size: 11px; font-weight: 700; padding: 1px 7px; }
   .qa-tab.red .qa-tab-badge { background: #c0392b; }
   .qa-tab.cyan .qa-tab-badge { background: var(--mds-turquesa); }
+
+  /* Modo Financiador QA: NO tiene estilos propios — es idéntico al financiador común, solo con la nav
+     acotada a la 1ª etapa (lo resuelve navFor con state.skin === "qa_fin"). */
 </style>
 </head>
 <body>
@@ -406,6 +409,7 @@
     <button data-role="hospital">Hospital</button>
     <button data-role="financiador">Financiador</button>
     <button data-role="hospital_qa">Hospital QA</button>
+    <button data-role="financiador_qa">Financiador QA</button>
   </div>
 </div>
 
@@ -937,10 +941,15 @@ function generarItems(f) {
 }
 const itemsDe = (nro) => ITEMS_FACTURA[nro] || [];
 /* Documentación adjunta por paciente (mock) — se consulta al revisar un paciente puntual.
-   Los formularios F5/F8/F9 son los que hoy acompañan la facturación; el resto son los que el
-   documento de proceso propone incorporar. El set mínimo obligatorio por tipo de prestación
-   sigue a definir (una consulta de guardia no pide lo mismo que una cirugía programada). */
+   DEFINIDO (dic 2026, pedido del usuario): la documentación respaldatoria de una atención ya cargada es
+   SOLO la que corresponde a su ámbito, no un cajón de 8 formularios (que confundía a la gente):
+     · guardia / ambulatorio → **Formulario F5**
+     · internación            → **Formulario F5 + F8 + F9**
+   Lo resuelve `docsRespaldo(ambito)`. `DOCS_PACIENTE` (los 8) quedó sin uso (histórico; antes listaba todo). */
 const DOCS_PACIENTE = ["Formulario F5", "Formulario F8", "Formulario F9", "Historia clínica", "Epicrisis firmada", "Consentimiento informado", "Autorización previa", "Constancia de afiliación"];
+const docsRespaldo = (ambito) => ambito === "internacion"
+  ? ["Formulario F5", "Formulario F8", "Formulario F9"]
+  : ["Formulario F5"];
 const THREADS_INITIAL = {
   "0001-00042190": [
     { who: "financiador", nombre: "OSPECON", when: "28/07/2026 14:32", text: "Iniciamos conciliación sobre 1 ítem por afiliado no vigente.",
@@ -1181,10 +1190,10 @@ const NAV = {
       { label: "Auditorías compartidas", view: "conc_auditorias" },
     ]},
     { label: "Resumen de objeciones", view: "resumen_objeciones" },
-    { label: "Historial", view: "historial_financiador" },
+    // "Historial" se eliminó del financiador (dic 2026, pedido del usuario): no va en el lanzamiento.
+    // "Soporte / Ayuda" se bajó a la "2da etapa — marzo" (SEGUNDA_ETAPA.financiador): también salimos sin eso.
     // Solo la ve el usuario admin: se filtra en renderSidebar según esAdminFinActual().
     { label: "Gestión de usuarios", view: "usuarios_financiador", soloAdmin: true },
-    { label: "Soporte / Ayuda", view: "soporte" },
   ]
 };
 /* "2da etapa — marzo": secciones que quedan para el segundo lanzamiento (no se implementan ahora). Se
@@ -1212,6 +1221,7 @@ const SEGUNDA_ETAPA = {
       { label: "Derivaciones en curso", view: "den_fin_deriv" },
       { label: "Historial", view: "den_fin_hist" },
     ]},
+    { label: "Soporte / Ayuda", view: "soporte", etapa2: true },   // dic 2026: salimos sin esto → 2da etapa
   ],
 };
 
@@ -2269,12 +2279,15 @@ function accionesPlanteo(f, o, rol) {
     if (o.paraAuditoria) return `
       <span class="chip chip-por-vencer">Marcada para auditoría compartida</span>
       <button class="btn btn-secondary btn-sm" data-fin-desauditar="${k}">Quitar</button>`;
+    // Sin "Mantener la objeción" (dic 2026, pedido del usuario): el financiador solo puede DESISTIR del débito
+    // (aceptar la respuesta), VOLVER A OBJETAR (pedir más información, una sola vez) o pedir AUDITORÍA COMPARTIDA.
+    // Agotado el pedido de info (2ª vuelta: objetó → hospital respondió → objetó → hospital respondió), quedan
+    // solo las dos salidas finales: desistir o auditoría compartida. Ya no puede volver a objetar ni cerrar sin acuerdo.
     return `
-      <button class="btn btn-success btn-sm" data-fin-aceptar="${k}">✓ Aceptar la respuesta</button>
-      ${finPuedePedirInfo(o) ? `<button class="btn btn-warn btn-sm" data-fin-info="${k}">Pedir más información</button>` : ''}
+      <button class="btn btn-success btn-sm" data-fin-aceptar="${k}" title="Desistís del débito: la objeción se cierra y el monto vuelve a ser cobrable">✓ Aceptar la respuesta (desistir)</button>
+      ${finPuedePedirInfo(o) ? `<button class="btn btn-warn btn-sm" data-fin-info="${k}" title="Volvés a objetar: le pedís al hospital que amplíe o refute de nuevo. Una sola vez.">Volver a objetar / pedir más información</button>` : ''}
       <button class="btn btn-secondary btn-sm" data-fin-auditar="${k}" title="La reservás para discutirla en una auditoría compartida (presencial o virtual) con el hospital">👁 Ver en auditoría compartida</button>
-      <button class="btn btn-danger btn-sm" data-fin-sostener="${k}" title="Cierra la conciliación sin acuerdo: se define en legales al vencimiento">Mantener la objeción</button>
-      ${!finPuedePedirInfo(o) ? `<div style="font-size:11px;color:var(--muted);width:100%;margin-top:2px;">Ya pediste más información una vez y te la devolvieron: en esta instancia tenés que <strong>definir</strong> (aceptar, auditoría compartida o cerrar sin acuerdo).</div>` : ''}`;
+      ${!finPuedePedirInfo(o) ? `<div style="font-size:11px;color:var(--muted);width:100%;margin-top:2px;">Ya volviste a objetar una vez y el hospital respondió: en esta instancia solo podés <strong>desistir del débito</strong> (aceptar la respuesta) o <strong>ir a auditoría compartida</strong>.</div>` : ''}`;
   }
   return '';
 }
@@ -2299,10 +2312,9 @@ function accionesGrupoPlanteo(f, os, rol) {
     <button class="btn btn-warn btn-sm" data-hosp-nc="${k}">✓ Aceptar débito en las ${n}</button>
     <button class="btn btn-primary btn-sm" data-hosp-responder="${k}">✎ Rechazar las ${n}</button>`;
   else if (rol === "financiador" && est === "respondido") btns = `
-    <button class="btn btn-success btn-sm" data-fin-aceptar="${k}">✓ Aceptar la respuesta en las ${n}</button>
-    ${mismos.every(finPuedePedirInfo) ? `<button class="btn btn-warn btn-sm" data-fin-info="${k}">Pedir info en las ${n}</button>` : ''}
-    <button class="btn btn-secondary btn-sm" data-fin-auditar="${k}">👁 Ver las ${n} en auditoría compartida</button>
-    <button class="btn btn-danger btn-sm" data-fin-sostener="${k}">Mantener las ${n}</button>`;
+    <button class="btn btn-success btn-sm" data-fin-aceptar="${k}">✓ Aceptar la respuesta en las ${n} (desistir)</button>
+    ${mismos.every(finPuedePedirInfo) ? `<button class="btn btn-warn btn-sm" data-fin-info="${k}">Volver a objetar las ${n}</button>` : ''}
+    <button class="btn btn-secondary btn-sm" data-fin-auditar="${k}">👁 Ver las ${n} en auditoría compartida</button>`;
   if (!btns) return '';
   return `<div class="note note-blue" style="margin:6px 0 2px;padding:8px 10px;">
     <strong>Misma respuesta para las ${n} prestaciones de este motivo:</strong>
@@ -2758,9 +2770,9 @@ function viewHospital_DetalleFactura(nro) {
           <h3 class="card-title">Documentación adjunta</h3>
           <div class="attachments">
             <span class="attachment-chip">📎 factura_original.pdf</span>
-            <span class="attachment-chip">📎 HCs_lote.zip</span>
-            <span class="attachment-chip">📎 autorizaciones.pdf</span>
+            ${docsRespaldo(f.ambito).map(d => `<span class="attachment-chip">📎 ${d.toLowerCase().replace(/ /g,'_')}.pdf</span>`).join('')}
           </div>
+          <div style="font-size:11px;color:var(--muted);margin-top:6px;">Respaldo según ámbito (${f.ambito === "internacion" ? "internación" : (AMBITO_LABEL[f.ambito] || "atención")}): ${f.ambito === "internacion" ? "F5, F8 y F9" : "solo F5"}.</div>
           <div style="margin-top:12px;"><button class="btn btn-secondary btn-sm">+ Agregar</button></div>
         </div>
         ${viewAuditoriaTerreno(f, "hospital")}
@@ -3605,9 +3617,9 @@ function viewFinanciador_DetalleFactura(nro) {
         <div class="attachments">
           <span class="attachment-chip">📎 factura_${nro}.pdf</span>
           <span class="attachment-chip">📎 detalle_prestaciones.xlsx</span>
-          <span class="attachment-chip">📎 HCs_lote.zip</span>
-          <span class="attachment-chip">📎 autorizaciones.pdf</span>
+          ${docsRespaldo(f.ambito).map(d => `<span class="attachment-chip">📎 ${d.toLowerCase().replace(/ /g,'_')}.pdf</span>`).join('')}
         </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:6px;">Respaldo de las atenciones según ámbito (${f.ambito === "internacion" ? "internación" : (AMBITO_LABEL[f.ambito] || "atención")}): ${f.ambito === "internacion" ? "F5, F8 y F9" : "solo F5"}.</div>
         <div class="actions-row">
           <button class="btn btn-excel btn-sm" onclick="exportFacturaCompleta('${nro}')">⬇ Factura completa (Excel)</button>
           <button class="btn btn-secondary btn-sm" onclick="showToast('📦 Descarga del paquete completo (simulada)')">⬇ Todo el respaldo (ZIP)</button>
@@ -3643,7 +3655,7 @@ window.exportFacturaCompleta = function(nro) {
     const o = objs.find(x => x.items.includes(it.id));
     rows.push([it.id, it.paciente, it.dni, it.afiliado, it.prestacion, it.codigo, it.fecha, it.monto, o ? "SÍ" : "NO", o ? o.categoria + " — " + o.detalle : ""]);
   });
-  rows.push([], ["DOCUMENTACIÓN ADJUNTA"], ...DOCS_PACIENTE.map(d => [d, "(archivo simulado en el prototipo)"]));
+  rows.push([], [`DOCUMENTACIÓN ADJUNTA (${AMBITO_LABEL[f.ambito] || "atención"})`], ...docsRespaldo(f.ambito).map(d => [d, "(archivo simulado en el prototipo)"]));
   exportCSV(`factura_${nro}_completa.csv`, rows);
 };
 
@@ -3682,8 +3694,8 @@ function openModalPaciente(nro, paciente) {
     <p class="subtle">DNI ${p.dni} · ${p.afiliado} · ${items.length} prestación(es) en la factura ${nro} por ${money(items.reduce((s,i)=>s+i.monto,0))} ${f.ambito ? chipAmbito(f.ambito) : ''}</p>
     ${diags.length ? `<div class="diag-box"><div class="diag-tit">Diagnóstico${diags.length > 1 ? 's' : ''}</div>${diags.map(d => `<div>${d}</div>`).join('')}</div>` : ''}
     ${ventanaCerrada ? `<div class="note"><strong>Ventana de objeción cerrada.</strong> Pasaron más de ${DIAS_VENTANA_OBJECION} días desde la notificación (${-diasVentanaObjecion(f)} días desde el cierre): no se pueden abrir objeciones nuevas sobre esta factura. Solo pueden seguir discutiéndose las prestaciones ya objetadas.</div>` : ''}
-    <label>Documentación de respaldo</label>
-    <div class="attachments">${DOCS_PACIENTE.map(d => `<span class="attachment-chip">📎 ${d.toLowerCase().replace(/ /g,'_')}_${p.dni.replace(/\D/g,'')}.pdf</span>`).join('')}</div>
+    <label>Documentación de respaldo <span style="font-weight:400;color:var(--muted);font-size:11.5px;">(${f.ambito === "internacion" ? "internación: F5 + F8 + F9" : (AMBITO_LABEL[f.ambito] || "atención") + ": F5"})</span></label>
+    <div class="attachments">${docsRespaldo(f.ambito).map(d => `<span class="attachment-chip">📎 ${d.toLowerCase().replace(/ /g,'_')}_${p.dni.replace(/\D/g,'')}.pdf</span>`).join('')}</div>
     ${susPlanteos.length ? `<label>Objeciones de este paciente</label>
       ${(() => {
         // Cada prestación objetada es una objeción propia (resoluble sola). Se AGRUPAN por motivo
@@ -5728,7 +5740,9 @@ function render() {
   // Modo "Hospital QA": misma lógica que el rol Hospital, solo cambia la piel. El home propio es qa_inicio;
   // el resto reusa íntegramente el router del hospital (role sigue siendo 'hospital') dentro del shell QA.
   const qaSkin = state.skin === "qa";
+  const qaFin = state.skin === "qa_fin";   // Financiador QA: MISMA vista del financiador; solo se acota la nav (navFor)
   document.body.classList.toggle("qa-mode", qaSkin);
+  document.body.classList.toggle("qa-fin-mode", qaFin);
   let html = "";
   // Las vistas del plan (plan_*) conviven con el circuito corriente en la interfaz única (ministerio y financiador).
   if (qaSkin && view === "qa_inicio") {
@@ -5802,7 +5816,7 @@ function render() {
     else if (view === "soporte") html = viewFinanciador_Soporte();
   }
   if (qaSkin) {
-    // En modo QA no se muestra la leyenda del prototipo; el contenido va envuelto en el shell del portal real.
+    // En modo Hospital QA no se muestra la leyenda del prototipo; el contenido va envuelto en el shell del portal real.
   } else if (role !== "hospital" && view.indexOf("plan_") === 0) {
     // En las vistas del Plan de Pago la leyenda de estados del circuito corriente no aplica: se muestra la del plan.
     html += `<div class="legend"><h4>Estados — Plan de Pago</h4><div class="legend-items">
@@ -5824,6 +5838,8 @@ function render() {
     const inner = view === "qa_inicio" ? html : `${qaConcTabs()}<div class="qa-body">${html}</div>`;
     html = `${qaTopbar()}${qaDrawer()}${inner}`;
   }
+  // Financiador QA (qaFin): es EXACTAMENTE la vista del financiador común — no se envuelve ni se antepone nada.
+  // Lo único que cambia es que navFor acota el sidebar a la 1ª etapa cuando state.skin === "qa_fin".
   main.innerHTML = html;
   /* Cualquier tabla de listado con más de 15 filas se envuelve en scroll interno con headers
      sticky. Evita listados de 200 líneas que hacen scroll a toda la página. */
@@ -6148,10 +6164,7 @@ function wireAccionesPlanteo(root = document) {
     const { f, os } = objsDeKey(el.dataset.finInfo); if (!os.length) return;
     openModalFinRespuesta(f, os, "info");
   }));
-  $$('[data-fin-sostener]').forEach(el => el.addEventListener('click', () => {
-    const { f, os } = objsDeKey(el.dataset.finSostener); if (!os.length) return;
-    openModalMantenerObjecion(f, os);
-  }));
+  // (dic 2026) Se eliminó la acción "Mantener la objeción" del financiador: ya no se cablea ese botón.
   // "Ver en auditoría compartida": marca la(s) objeción(es) trabada(s) para juntarlas en una solicitud de auditoría.
   $$('[data-fin-auditar]').forEach(el => el.addEventListener('click', () => {
     const { f, os } = objsDeKey(el.dataset.finAuditar); if (!os.length) return;
@@ -6880,9 +6893,12 @@ window.confirmarFinRespuesta = function(nro, objIds, modo) {
   showToast(`${os.length} prestación(es) — pedido enviado ${aMin ? "a la auditoría" : "al hospital"}`);
 };
 
-/* Mantener la objeción = cerrar la conciliación SIN ACUERDO. Es terminal: el financiador ya no está de
-   acuerdo con la respuesta y pedir más documentación no alcanza. Envía un último mensaje y, tras una
-   advertencia de reconfirmación, la objeción queda cerrada sin acuerdo (define en legales al día 60). */
+/* SIN USO (dic 2026): se eliminó la acción "Mantener la objeción" del financiador (ya no la ofrece
+   accionesPlanteo/accionesGrupoPlanteo). Las funciones quedan definidas como dead code inofensivo.
+   El estado `sin_acuerdo` sigue vivo, pero ahora SOLO lo produce una auditoría compartida que no se
+   realiza (§0.5) o su vencimiento de plazo (§0.15); ya no nace de una acción expresa del financiador.
+   Mantener la objeción = cerrar la conciliación SIN ACUERDO. Era terminal: el financiador ya no estaba
+   de acuerdo con la respuesta y pedir más documentación no alcanzaba. */
 function openModalMantenerObjecion(f, os) {
   const ids = os.map(o => o.id).join(",");
   openModal(`<h3>Mantener la objeción — cerrar sin acuerdo</h3>
@@ -7901,7 +7917,13 @@ const PLAN_SUB_MIN = { label: "Plan de Pagos", view: "plan_min_planes", sub: [
 function navFor(role) {
   const et2 = SEGUNDA_ETAPA[role] ? [SEG_ETAPA2_SEP, ...SEGUNDA_ETAPA[role]] : [];
   if (role === "ministerio") return [...NAV.ministerio, PLAN_SUB_MIN, ...et2];
-  if (role === "financiador") { const base = tienePlan(usuarioFinActual()?.financiador || "F001") ? [...NAV.financiador, PLAN_SUB_FIN] : [...NAV.financiador]; return [...base, ...et2]; }
+  if (role === "financiador") {
+    const base = tienePlan(usuarioFinActual()?.financiador || "F001") ? [...NAV.financiador, PLAN_SUB_FIN] : [...NAV.financiador];
+    // Financiador QA = solo 1ª etapa: Plan de Pagos SÍ (el ministerio arranca con él), pero NO la "2da etapa — marzo"
+    // (Notas de crédito, Informar pagos, Denuncias de internación).
+    if (state.skin === "qa_fin") return base;
+    return [...base, ...et2];
+  }
   return [...(NAV[role] || []), ...et2];   // hospital (y cualquier otro): su NAV + separador "2da etapa — marzo"
 }
 
@@ -7932,9 +7954,10 @@ const QA_COMPROBANTES = [
 // Conmutador de rol/piel. 'hospital_qa' = rol hospital + piel QA; el resto limpia la piel.
 window.__setRole = function(r) {
   if (r === "hospital_qa") { state.role = "hospital"; state.skin = "qa"; state.view = "qa_inicio"; }
+  else if (r === "financiador_qa") { state.role = "financiador"; state.skin = "qa_fin"; state.view = "panel_financiador"; }
   else { state.role = r; state.skin = null; state.view = navFor(r)[0].view; }
   state.context = {}; state.planCtx = null; state.qaMenuOpen = false;
-  const activeKey = state.skin === "qa" ? "hospital_qa" : state.role;
+  const activeKey = state.skin === "qa" ? "hospital_qa" : state.skin === "qa_fin" ? "financiador_qa" : state.role;
   document.querySelectorAll(".role-switcher button").forEach(x => x.classList.toggle("active", x.dataset.role === activeKey));
   render();
 };
@@ -8026,6 +8049,14 @@ function viewHospitalQA_Inicio() {
     <div class="note note-blue" style="margin-top:16px;">Pantalla de inicio del sistema de facturación (réplica de demo). La única sección operativa de este prototipo es <strong>Conciliación portal</strong>: abrila desde el menú <strong>☰</strong> o <a onclick="window.__qaGo('panel_hospital')" style="cursor:pointer;text-decoration:underline;color:var(--primary);">entrá acá</a>.</div>
   </div>`;
 }
+
+/* ====================================================================================
+   MODO FINANCIADOR QA — es EXACTAMENTE la vista del financiador común (mismo topbar y
+   sidebar lateral del prototipo). Lo ÚNICO que cambia es la piel state.skin === 'qa_fin',
+   que hace que navFor('financiador') oculte la "2da etapa — marzo" (no aparecen Notas de
+   crédito, Informar pagos, Denuncias de internación ni Soporte / Ayuda). Plan de Pagos SÍ
+   (el ministerio arranca el portal con el régimen). render() NO envuelve ni antepone nada.
+   ==================================================================================== */
 
 /* ---- Bloque compartido: cronograma de cuotas (financiador y detalle del ministerio) ---- */
 function viewPlanCronogramaTabla(plan) {
