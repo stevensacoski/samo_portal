@@ -544,10 +544,10 @@ const FACTURAS = [
   { nro: "0001-00042192", hospital: "H001", financiador: "F004", fecha: "2026-07-15", monto: 1250000, montoPagado: 0, estado: "esperando_hospital", pacientes: 6, montoDebate: 210000 },
   // Objeción fresca todavía sin resolver: alimenta la bandeja de la auditoría central
   { nro: "0001-00042193", hospital: "H001", financiador: "F002", fecha: "2026-07-15", monto: 3100000, montoPagado: 0, estado: "esperando_auditoria", pacientes: 14, montoDebate: 450000 },
-  /* Caso testigo de la auditoría: dos planteos sobre la misma factura, uno claramente improcedente
-     (el afiliado sí tenía cobertura) y otro procedente (falta la autorización). Sirve para demostrar
-     la resolución PARCIAL: se desestima uno y se deriva el otro al hospital. */
-  { nro: "0001-00042197", hospital: "H001", financiador: "F001", fecha: "2026-07-20", monto: 1490400, montoPagado: 0, estado: "esperando_auditoria", pacientes: 4,
+  /* Caso testigo de conciliación DIRECTA (financiador → hospital): dos planteos sobre la misma factura,
+     uno de afiliado no vigente y otro de falta de autorización. El financiador los objeta y el hospital
+     responde directamente (ruteo default §0.13), sin la auditoría central en el medio. */
+  { nro: "0001-00042197", hospital: "H001", financiador: "F001", fecha: "2026-07-20", monto: 1490400, montoPagado: 0, estado: "esperando_hospital", pacientes: 4,
     montoDebate: 766000,
     objeciones: [
       { id: "OBJ-1", items: ["I-97-2"], categoria: "Afiliado no vigente / no corresponde", detalle: "El afiliado figuraría dado de baja al momento de la internación.", monto: 145200, fecha: "2026-07-28" },
@@ -583,12 +583,12 @@ const FACTURAS = [
      el admin (ve todo) y la operadora restringida. Se cargan con montoDebate para que el init sintetice
      un planteo real sobre prestaciones generadas. */
   // H002 — Rossi
-  { nro: "0004-00028120", hospital: "H002", financiador: "F001", fecha: "2026-07-18", monto: 1980400, montoPagado: 0, estado: "esperando_auditoria", pacientes: 9, montoDebate: 312500 },
+  { nro: "0004-00028120", hospital: "H002", financiador: "F001", fecha: "2026-07-18", monto: 1980400, montoPagado: 0, estado: "esperando_hospital", pacientes: 9, montoDebate: 312500 },
   { nro: "0004-00028121", hospital: "H002", financiador: "F001", fecha: "2026-07-12", monto: 1340900, montoPagado: 0, estado: "esperando_hospital", pacientes: 7, montoDebate: 198700 },
   { nro: "0004-00028122", hospital: "H002", financiador: "F001", fecha: "2026-07-22", monto: 2260000, montoPagado: 0, estado: "esperando_financiador", pacientes: 12, montoDebate: 415000 },
   { nro: "0004-00028123", hospital: "H002", financiador: "F001", fecha: "2026-07-16", monto: 870300, montoPagado: 0, estado: "esperando_financiador", pacientes: 4, montoDebate: 132400 },
   // H004 — Gutiérrez
-  { nro: "0012-00010220", hospital: "H004", financiador: "F001", fecha: "2026-07-19", monto: 2540600, montoPagado: 0, estado: "esperando_auditoria", pacientes: 13, montoDebate: 488900 },
+  { nro: "0012-00010220", hospital: "H004", financiador: "F001", fecha: "2026-07-19", monto: 2540600, montoPagado: 0, estado: "esperando_hospital", pacientes: 13, montoDebate: 488900 },
   { nro: "0012-00010221", hospital: "H004", financiador: "F001", fecha: "2026-07-14", monto: 1105200, montoPagado: 0, estado: "esperando_hospital", pacientes: 6, montoDebate: 224100 },
   { nro: "0012-00010222", hospital: "H004", financiador: "F001", fecha: "2026-07-21", monto: 1760000, montoPagado: 0, estado: "esperando_financiador", pacientes: 8, montoDebate: 305600 },
   { nro: "0012-00010223", hospital: "H004", financiador: "F001", fecha: "2026-07-17", monto: 940500, montoPagado: 0, estado: "esperando_financiador", pacientes: 5, montoDebate: 141800 },
@@ -7586,26 +7586,24 @@ const RESPUESTA_HOSPITAL = {
    registro por caso (y "Ver documentación") muestren la respuesta del ministerio/hospital y no solo el
    planteo inicial. Escribe en o.respuestas (la fuente del registro por caso). */
 function sintetizarConversacion(f, o) {
+  /* Ruteo DIRECTO (default §0.13): la objeción va del financiador al hospital, SIN la auditoría central
+     en el medio. La conversación del mock se sintetiza en ese modelo — financiador presenta la discrepancia
+     y el hospital responde (descargo), reconoce el débito, o todavía no respondió. Ya NO se sintetizan
+     movimientos del ministerio (refutar/derivar): las objeciones vía-ministerio del mock quedan en
+     `en_auditoria` (sin síntesis) y solo el ministerio las resuelve en vivo con sus handlers reales. */
   const cat = objMotivos(o)[0].categoria;
-  const min = "Auditoría central — SAMO", hosp = "Hosp. San Martín";
-  const docsMin = [{ nombre: `dictamen_auditoria_${o.id.toLowerCase()}.pdf`, tipo: "pdf" }];
+  const hosp = "Hosp. San Martín";
   const docsHosp = [{ nombre: `descargo_${o.id.toLowerCase()}_${f.nro}.pdf`, tipo: "pdf" }, { nombre: `respaldo_clinico_${o.id.toLowerCase()}.pdf`, tipo: "pdf" }];
   const push = (who, nombre, tipo, texto, adjuntos) => o.respuestas.push({ who, nombre, when: o.fecha, tipo, texto, adjuntos });
-  let seed = 0; for (const c of (f.nro + o.id)) seed = (seed * 31 + c.charCodeAt(0)) >>> 0;
   if (o.estado === "derivado_hospital") {
-    o.resolucion = "derivada";
-    push("ministerio", min, "Derivado al hospital", `La objeción es procedente en principio. La derivamos al hospital para que aporte documentación, refute con evidencia o reconozca el planteo.`, docsMin);
+    // Pendiente de respuesta del hospital: la pelota es suya, no se sintetiza ningún movimiento todavía.
   } else if (o.estado === "respondido") {
-    if (seed % 2 === 0) {
-      o.resolucion = "improcedente";
-      push("ministerio", min, "Refutada al financiador", `Revisamos el planteo y lo refutamos: la documentación que aportamos refuta la objeción. Se devuelve al financiador para su reconsideración.`, docsMin);
-    } else {
-      push("ministerio", min, "Derivado al hospital", `La objeción es procedente en principio. La derivamos al hospital para su descargo.`, docsMin);
-      push("hospital", hosp, "Descargo del hospital", RESPUESTA_HOSPITAL[cat] || "Adjuntamos la documentación de respaldo que sostiene lo facturado.", docsHosp);
-    }
+    // El hospital respondió con su descargo (financiador objetó → hospital responde, directo).
+    push("hospital", hosp, "Descargo del hospital", RESPUESTA_HOSPITAL[cat] || "Adjuntamos la documentación de respaldo que sostiene lo facturado.", docsHosp);
   } else if (o.estado === "a_acreditar") {
-    o.resolucion = "procedente";
-    push("ministerio", min, "Débito aceptado", `Aceptamos el débito a favor del financiador. El planteo queda reconocido por ${money(o.monto)}, pendiente de nota de crédito.`, docsMin);
+    // El hospital reconoció el planteo: queda pendiente de nota de crédito.
+    o.resolucion = "reconocida_hospital";
+    push("hospital", hosp, "Débito aceptado", `El hospital reconoce el planteo por ${money(o.monto)}. Queda pendiente de nota de crédito.`, docsHosp);
   }
 }
 
@@ -9684,6 +9682,10 @@ Object.entries(ITEMS_FACTURA).forEach(([nro, items]) => { const amb = ambitoDeFa
 const CONC_ESTADOS_INIT = ["esperando_financiador", "esperando_hospital", "esperando_auditoria", "rechazada_parcial"];
 state.facturas.forEach(f => {
   if (objecionesDe(f).length) return;
+  // Una factura con solicitud de rechazo TOTAL (§0.4) no lleva objeciones por prestación: es un pedido de
+  // desconocimiento íntegro que resuelve la auditoría central, no una discrepancia prestación por prestación.
+  // Sin este guard, su `montoDebate` disparaba la síntesis de objeciones fantasma en `en_auditoria`.
+  if (f.solicitudRechazo) return;
   // Toda factura en conciliación necesita objeciones desagregadas: con el modelo por objeción (§0.1/§0.15),
   // sin ellas no aparece en ninguna lista ni tiene reloj de turno. Las del mock traen `montoDebate`; a las
   // GENERADAS que quedaron en un estado de conciliación sin él, se les deriva uno determinístico (8–25% del
@@ -9814,8 +9816,9 @@ state.facturas.forEach(f => {
   tomar(o => o.estado === "derivado_hospital" && !o.enAuditoriaCompartida, 3).forEach(([f, o]) => { o.estado = "a_acreditar"; });       // débito reconocido
   tomar(o => o.estado === "respondido" && !o.enAuditoriaCompartida, 3).forEach(([f, o]) => { o.estado = "aceptado"; });                 // desistió el financiador
   tomar(o => o.estado === "respondido" && !o.enAuditoriaCompartida, 2).forEach(([f, o]) => { o.estado = "sin_acuerdo"; });              // sin acuerdo
-  // vencida al ministerio: del sistema (las vía-ministerio son minoría; el KPI del ministerio es system-wide)
-  { let n = 0; for (const f of state.facturas) { if (n >= 2) break; if (!isImpaga(f) || esMorosa(f) || f.__slaDemo) continue;
+  // vencida al ministerio: del sistema y NUNCA de OSPECON (el lado financiador no muestra al ministerio en
+  // el medio, §0.13; las vía-ministerio quedan en otros financiadores y el KPI del ministerio es system-wide).
+  { let n = 0; for (const f of state.facturas) { if (n >= 2) break; if (f.financiador === "F001" || !isImpaga(f) || esMorosa(f) || f.__slaDemo) continue;
       const o = objecionesDe(f).find(o => o.estado === "derivado_hospital" && !o.enAuditoriaCompartida && !o.__demoSeed);
       if (o) { o.__demoSeed = 1; o.estado = "en_auditoria"; o.turnoDesde = sumarDias(HOY, -(DIAS_TURNO_OBJECION + 1)); n++; } } }
   tomar(o => o.estado === "respondido" && !o.enAuditoriaCompartida, 2).forEach(([f, o]) => { o.turnoDesde = sumarDias(HOY, -(DIAS_TURNO_OBJECION + 1)); });   // vence al financiador
