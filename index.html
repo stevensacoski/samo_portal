@@ -1318,6 +1318,16 @@ const chip = (e) => {
   return `<span class="chip ${cls[e]||'chip-emitida'}">${labels[e]||e}</span>`;
 };
 const diasRestantes = (f) => 60 - Math.floor((new Date(HOY) - new Date(f)) / 86400000);
+/* Días TRANSCURRIDOS desde la notificación (0 el día de la notificación, va subiendo). Es lo que se muestra
+   en las columnas "Días" del circuito de 60 días: el conteo sube 0→60 en vez de la cuenta regresiva 60→0 que
+   se iba a NEGATIVO (quedaba feo). Regla: 0–60 = en tiempo y forma; a partir del día 61 = morosa.
+   `diasRestantes` se mantiene para la LÓGICA (umbral de mora, filtros, orden); esto es solo el display. */
+const diasTranscurridos = (f) => Math.floor((new Date(HOY) - new Date(f)) / 86400000);
+// Celda de la columna "Días" del circuito de 60 días: "N / 60" (día N de 60), rojo al acercarse al día 60
+// (>45 transcurridos = <15 restantes). en_cola todavía no tiene reloj (no se notificó).
+const tdDiasVenc = (f) => f.estado === "en_cola"
+  ? '<td style="color:var(--muted);">—</td>'
+  : `<td style="color:${diasTranscurridos(f.fecha) > 45 ? 'var(--danger)' : 'var(--muted)'};font-weight:600;">${diasTranscurridos(f.fecha)} / 60</td>`;
 const isImpaga = (f) => !["cerrada","cerrada_nc","pagada","rechazada_total"].includes(f.estado);
 /* Etapas de la morosidad (reunión 11/8): al día 60 la factura cae en `morosa`, la auditoría la `intima`,
    y solo si no entra el pago se acumula para expediente, quedando `judicializada`.
@@ -1528,10 +1538,12 @@ function evaluarVencimientos() {
     // la falta de objeción dentro de la ventana vale como conformidad (mata el "yo no acepté"). Es un reloj
     // distinto del de mora: ocurre en el día 16, mucho antes del 60, por eso va ANTES del rombo de
     // vencimiento y solo mientras la factura siga en plazo (si ya pasó el día 60 cae en morosa más abajo).
-    if ((f.estado === "notificada" || f.estado === "vista") && !ventanaObjecionAbierta(f) && diasRestantes(f.fecha) > 0) {
+    if ((f.estado === "notificada" || f.estado === "vista") && !ventanaObjecionAbierta(f) && diasRestantes(f.fecha) >= 0) {
       f.estado = "aceptada";
     }
-    if (diasRestantes(f.fecha) > 0) return;
+    // En plazo hasta el día 60 inclusive (diasRestantes >= 0). Recién el día 61 (diasRestantes < 0) cae en mora,
+    // así el display de días transcurridos 0–60 = en tiempo y forma; 61+ = morosa.
+    if (diasRestantes(f.fecha) >= 0) return;
     f.estado = saldoPendiente(f) <= 0 ? "cerrada" : "morosa";
   });
 }
@@ -1908,7 +1920,7 @@ function agruparPorHospital_fin() {
     if (esConcHosp_fin(f)) { d.espHosp++; d.enConciliacion++; }
     if (esMorosa(f)) d.vencidas++;
     const dias = diasRestantes(f.fecha);
-    if (dias > 0 && dias <= 15 && !esMorosa(f)) d.porVencer++;
+    if (dias >= 0 && dias <= 15 && !esMorosa(f)) d.porVencer++;
   });
   return g;
 }
@@ -1950,7 +1962,7 @@ function kpisFinanciador() {
     if (esConcHosp_fin(f)) { k.espHosp++; k.espHospMonto += (f.montoDebate || s); }
     if (esMorosa(f)) { k.vencidas++; k.vencidasMonto += s; }
     const dias = diasRestantes(f.fecha);
-    if (dias > 0 && dias <= 15 && !esMorosa(f)) { k.porVencer++; k.porVencerMonto += s; }
+    if (dias >= 0 && dias <= 15 && !esMorosa(f)) { k.porVencer++; k.porVencerMonto += s; }
   });
   return k;
 }
@@ -1959,7 +1971,8 @@ function situacionFactura(f) {
   if (!isImpaga(f)) return "cerrada";
   if (esMorosa(f)) return "vencidas";
   const dias = diasRestantes(f.fecha);
-  if (dias > 0 && dias <= 15) return "por_vencer";
+  // En plazo hasta el día 60 (dias >= 0). Los últimos 15 días (dias 0–15, o sea transcurridos 45–60) = por vencer.
+  if (dias >= 0 && dias <= 15) return "por_vencer";
   return "vigente";
 }
 function agruparPorFinanciador_hosp() {
@@ -1974,7 +1987,7 @@ function agruparPorFinanciador_hosp() {
     if (esConcOtro_hosp(f)) d.espFin++;
     if (esMorosa(f)) d.vencidas++;
     const dias = diasRestantes(f.fecha);
-    if (dias > 0 && dias <= 15 && !esMorosa(f)) d.porVencer++;
+    if (dias >= 0 && dias <= 15 && !esMorosa(f)) d.porVencer++;
   });
   return g;
 }
@@ -1992,7 +2005,7 @@ function kpisHospital() {
     if (esConcOtro_hosp(f)) { k.espFin++; k.espFinMonto += (f.montoDebate || s); }
     if (esMorosa(f)) { k.vencidas++; k.vencidasMonto += s; }
     const dias = diasRestantes(f.fecha);
-    if (dias > 0 && dias <= 15 && !esMorosa(f)) { k.porVencer++; k.porVencerMonto += s; }
+    if (dias >= 0 && dias <= 15 && !esMorosa(f)) { k.porVencer++; k.porVencerMonto += s; }
   });
   return k;
 }
@@ -2660,7 +2673,7 @@ function viewHospital_DetalleFinanciador(finId) {
       <table>
         <thead><tr><th>Factura</th><th>Emisión</th><th>Estado</th><th>Días</th><th class="money-header">Monto</th><th class="money-header">Saldo</th><th></th></tr></thead>
         <tbody>${facts.map(f => `<tr class="clickable" data-open-fact-hosp="${f.nro}">
-          <td><code>${f.nro}</code></td><td>${f.fecha}</td><td>${chip(f.estado)}</td><td>${diasRestantes(f.fecha)}</td>
+          <td><code>${f.nro}</code></td><td>${f.fecha}</td><td>${chip(f.estado)}</td>${tdDiasVenc(f)}
           <td class="money">${money(f.monto)}</td><td class="money"><strong>${money(saldoPendiente(f))}</strong></td>
           <td><button class="btn btn-secondary btn-sm">Ver</button></td>
         </tr>`).join('')}</tbody>
@@ -2671,7 +2684,7 @@ function viewHospital_DetalleFinanciador(finId) {
 window.exportFacturasHosp = function() {
   const facts = state.facturas.filter(f => f.hospital === "H001");
   const rows = [["N° Factura","Financiador","Fecha","Estado","Monto","Pagado","Notas de crédito","Saldo","En debate","Días","Pacientes"]];
-  facts.forEach(f => rows.push([f.nro, finNombre(f.financiador), f.fecha, f.estado, f.monto, f.montoPagado||0, f.notasCredito||0, saldoPendiente(f), f.montoDebate||0, f.estado === "en_cola" ? "-" : diasRestantes(f.fecha), f.pacientes]));
+  facts.forEach(f => rows.push([f.nro, finNombre(f.financiador), f.fecha, f.estado, f.monto, f.montoPagado||0, f.notasCredito||0, saldoPendiente(f), f.montoDebate||0, f.estado === "en_cola" ? "-" : diasTranscurridos(f.fecha), f.pacientes]));
   exportCSV("facturas_hospital.csv", rows);
 };
 
@@ -2697,7 +2710,7 @@ function viewHospital_Facturas() {
         <tbody>${facts.map(f => `<tr class="clickable" data-open-fact-hosp="${f.nro}">
           <td><code>${f.nro}</code></td><td>${finNombre(f.financiador)}</td><td>${f.fecha}</td>
           <td>${chip(f.estado)}${marcaPagoPendiente(f.nro)}</td>
-          <td>${f.estado === 'en_cola' ? '—' : diasRestantes(f.fecha)}</td>
+          ${tdDiasVenc(f)}
           <td class="money">${money(f.monto)}</td><td class="money"><strong>${money(saldoPendiente(f))}</strong></td>
         </tr>`).join('')}</tbody>
       </table>
@@ -2810,7 +2823,7 @@ function viewHospital_Conciliacion(subestado) {
             ${subestado !== "yo" ? `<td>${pelotaDesglose(f, 'hospital')}</td>` : ''}
             <td>${celdaDiasEsperando(f, 'hospital')}</td>
             <td>${f.fecha}</td>
-            <td style="color:${diasRestantes(f.fecha) < 15 ? 'var(--danger)' : 'var(--muted)'};font-weight:600;">${diasRestantes(f.fecha)}</td>
+            ${tdDiasVenc(f)}
             <td class="money">${money(f.monto)}</td>
             <td class="money" style="color:var(--warn);font-weight:600;">${money(montoEnDebate(f) || f.montoDebate || 0)}</td>
             <td style="font-size:12px;color:var(--muted);">${last ? last.nombre + ' — ' + last.when : '—'}</td>
@@ -2827,7 +2840,7 @@ window.exportDiscHosp = function(subestado) {
   const facts = state.facturas.filter(f => f.hospital === "H001" && (subestado === "yo" ? esConcYo_hosp(f) : esConcOtro_hosp(f)));
   const donde = { esperando_auditoria: "Auditoría central", esperando_financiador: "Financiador", esperando_hospital: "Hospital (yo)" };
   const rows = [["Factura","Financiador","Pelota en","Emisión","Días","Monto","En debate"]];
-  facts.forEach(f => rows.push([f.nro, finNombre(f.financiador), donde[f.estado] || f.estado, f.fecha, diasRestantes(f.fecha), f.monto, montoEnDebate(f) || f.montoDebate || 0]));
+  facts.forEach(f => rows.push([f.nro, finNombre(f.financiador), donde[f.estado] || f.estado, f.fecha, diasTranscurridos(f.fecha), f.monto, montoEnDebate(f) || f.montoDebate || 0]));
   exportCSV(`conciliacion_hospital_${subestado === "yo" ? "derivadas" : "en_resolucion"}.csv`, rows);
 };
 
@@ -3066,7 +3079,7 @@ function viewFinanciador_DetalleHospital(hospId) {
       <table>
         <thead><tr><th>Factura</th><th>Emisión</th><th>Estado</th><th>Días</th><th class="money-header">Monto</th><th class="money-header">Saldo</th><th></th></tr></thead>
         <tbody>${facts.map(f => `<tr class="clickable" data-open-fact-fin="${f.nro}">
-          <td><code>${f.nro}</code></td><td>${f.fecha}</td><td>${chip(f.estado)}</td><td>${diasRestantes(f.fecha)}</td>
+          <td><code>${f.nro}</code></td><td>${f.fecha}</td><td>${chip(f.estado)}</td>${tdDiasVenc(f)}
           <td class="money">${money(f.monto)}</td><td class="money"><strong>${money(saldoPendiente(f))}</strong></td>
           <td><button class="btn btn-secondary btn-sm">Ver</button></td>
         </tr>`).join('')}</tbody>
@@ -3078,7 +3091,7 @@ window.exportFacturasFin = function() {
   const facts = facturasFinFiltradas();
   const rows = [["Factura","Hospital","Notificada","Emisión","Estado","Situación","Días","Monto","Pagado","Notas de crédito","Saldo","En debate","Pacientes"]];
   facts.forEach(f => rows.push([f.nro, hospNombre(f.hospital), f.fecha, f.fechaEmision, f.estado, LABEL_SITUACION[situacionFactura(f)] || situacionFactura(f),
-    diasRestantes(f.fecha), f.monto, f.montoPagado||0, f.notasCredito||0, saldoPendiente(f), f.montoDebate||0, f.pacientes]));
+    diasTranscurridos(f.fecha), f.monto, f.montoPagado||0, f.notasCredito||0, saldoPendiente(f), f.montoDebate||0, f.pacientes]));
   exportCSV("facturas_ospecon.csv", rows);
 };
 
@@ -3237,7 +3250,7 @@ function viewFinanciador_Notificaciones() {
       </div>
       <div class="tabla-scroll">
       <table>
-        <thead><tr><th>Id notificación</th><th>Notificada</th><th>Factura</th><th>Hospital</th><th>Emisión</th><th>Situación</th><th>Días al vto.</th><th class="money-header">Monto</th><th class="money-header">Saldo</th></tr></thead>
+        <thead><tr><th>Id notificación</th><th>Notificada</th><th>Factura</th><th>Hospital</th><th>Emisión</th><th>Situación</th><th>Días (de 60)</th><th class="money-header">Monto</th><th class="money-header">Saldo</th></tr></thead>
         <tbody>${facts.length === 0 ? '<tr><td colspan="9" style="text-align:center;padding:30px;color:var(--muted);">Sin facturas para estos filtros.</td></tr>' :
           facts.map(f => {
             const dias = diasRestantes(f.fecha);
@@ -3274,8 +3287,8 @@ window.exportNotificacionesFin = function() {
     .filter(f => fl.vencimiento === "TODOS" || rangoVenc(diasRestantes(f.fecha)) === fl.vencimiento)
     .filter(f => !q || f.nro.toLowerCase().includes(q) || hospNombre(f.hospital).toLowerCase().includes(q))
     .sort((a, b) => b.fecha.localeCompare(a.fecha));
-  const rows = [["Id notificación","Fecha de notificación","Factura","Hospital","Emisión","Estado","Días al vto.","Monto","Pagado","Saldo"]];
-  facts.forEach(f => rows.push([notifId(f.fecha), f.fecha, f.nro, hospNombre(f.hospital), f.fechaEmision, f.estado, diasRestantes(f.fecha), f.monto, f.montoPagado||0, saldoPendiente(f)]));
+  const rows = [["Id notificación","Fecha de notificación","Factura","Hospital","Emisión","Estado","Días transcurridos","Monto","Pagado","Saldo"]];
+  facts.forEach(f => rows.push([notifId(f.fecha), f.fecha, f.nro, hospNombre(f.hospital), f.fechaEmision, f.estado, diasTranscurridos(f.fecha), f.monto, f.montoPagado||0, saldoPendiente(f)]));
   exportCSV("notificaciones_recibidas.csv", rows);
 };
 /* Descarga completa de una notificación: cabecera + facturas + prestaciones con paciente.
@@ -3291,11 +3304,11 @@ window.exportNotifLote = function(fecha) {
   rows.push(["Monto total", lote.reduce((s,f)=>s+f.monto,0)]);
   rows.push(["Vencimiento (60 días)", venceDe(fecha)]);
   rows.push([]);
-  rows.push(["Factura","Hospital","Emisión","Situación","Días al vto.","Pacientes","Monto","Saldo","Paciente","DNI","N° afiliado","Prestación","Código","Fecha prestación","Monto prestación"]);
+  rows.push(["Factura","Hospital","Emisión","Situación","Días transcurridos","Pacientes","Monto","Saldo","Paciente","DNI","N° afiliado","Prestación","Código","Fecha prestación","Monto prestación"]);
   lote.forEach(f => {
     const items = itemsDe(f.nro);
     if (!items.length) {
-      rows.push([f.nro, hospNombre(f.hospital), f.fechaEmision, f.estado, diasRestantes(f.fecha), f.pacientes, f.monto, saldoPendiente(f), "","","","","","",""]);
+      rows.push([f.nro, hospNombre(f.hospital), f.fechaEmision, f.estado, diasTranscurridos(f.fecha), f.pacientes, f.monto, saldoPendiente(f), "","","","","","",""]);
     } else {
       items.forEach((it, idx) => {
         rows.push([
@@ -3303,7 +3316,7 @@ window.exportNotifLote = function(fecha) {
           idx === 0 ? hospNombre(f.hospital) : "",
           idx === 0 ? f.fechaEmision : "",
           idx === 0 ? f.estado : "",
-          idx === 0 ? diasRestantes(f.fecha) : "",
+          idx === 0 ? diasTranscurridos(f.fecha) : "",
           idx === 0 ? f.pacientes : "",
           idx === 0 ? f.monto : "",
           idx === 0 ? saldoPendiente(f) : "",
@@ -3645,7 +3658,7 @@ window.exportFacturaCompleta = function(nro) {
     ["FACTURA", f.nro], ["Hospital", hospNombre(f.hospital)], ["Financiador", finNombre(f.financiador)],
     ["Fecha de emisión", f.fechaEmision], ["Fecha de notificación", f.fecha],
     ["Vencimiento (60 días)", new Date(new Date(f.fecha).getTime() + 60*86400000).toISOString().split("T")[0]],
-    ["Días restantes", diasRestantes(f.fecha)], ["Estado", f.estado],
+    ["Días transcurridos (0–60)", diasTranscurridos(f.fecha)], ["Estado", f.estado],
     ["Monto", f.monto], ["Pagado", f.montoPagado||0], ["Notas de crédito", f.notasCredito||0],
     ["Saldo", saldoPendiente(f)], ["En debate", f.montoDebate||0], [],
     ["PRESTACIONES"],
@@ -3913,12 +3926,12 @@ function viewFinanciador_Conciliacion(subestado) {
     ${subestado !== "yo" ? `<div class="note note-blue">Según la configuración de cada hospital, la objeción se <strong>envía directo al hospital</strong> (default) o <strong>pasa primero por la auditoría central del ministerio</strong>, que unifica criterios antes de derivarla.</div>` : ''}
     ${facts.length === 0 ? `<div class="card" style="text-align:center;color:var(--muted);padding:40px;">Sin conciliaciones.</div>` : `
     <div class="card" style="padding:0;"><table>
-      <thead><tr><th>Factura</th><th>Hospital</th>${subestado !== "yo" ? '<th>Pelota en</th>' : ''}<th>Esperando mi resp.</th><th>Días (venc.)</th><th class="money-header">En debate</th><th></th></tr></thead>
+      <thead><tr><th>Factura</th><th>Hospital</th>${subestado !== "yo" ? '<th>Pelota en</th>' : ''}<th>Esperando mi resp.</th><th>Días (de 60)</th><th class="money-header">En debate</th><th></th></tr></thead>
       <tbody>${facts.map(f => `<tr class="clickable" data-open-fact-fin="${f.nro}">
         <td><code>${f.nro}</code></td><td>${hospCorto(f.hospital)}</td>
         ${subestado !== "yo" ? `<td>${pelotaDesglose(f, 'financiador')}</td>` : ''}
         <td>${celdaDiasEsperando(f, 'financiador')}</td>
-        <td>${diasRestantes(f.fecha)}</td>
+        ${tdDiasVenc(f)}
         <td class="money" style="color:var(--warn);font-weight:600;">${money(montoEnDebate(f) || f.montoDebate || 0)}</td>
         <td><button class="btn ${subestado === 'yo' ? 'btn-primary' : 'btn-secondary'} btn-sm">${subestado === 'yo' ? 'Responder →' : 'Ver'}</button></td>
       </tr>`).join('')}</tbody>
@@ -4160,7 +4173,7 @@ function viewFinanciador_ResumenObjeciones() {
       <td>${pelota}</td>
       <td style="font-size:12px;color:var(--muted);">${last ? last.nombre + ' — ' + last.when : '—'}</td>
       <td>${celdaDiasEsperando(f, 'financiador')}</td>
-      <td style="color:${diasRestantes(f.fecha) < 15 ? 'var(--danger)' : 'var(--muted)'};font-weight:600;">${diasRestantes(f.fecha)}</td></tr>`; };
+      ${tdDiasVenc(f)}</tr>`; };
   return `<div class="page-header">
       <div><h1>Resumen de objeciones</h1><div class="sub">Todas tus objeciones: en auditoría, en seguimiento y conciliadas</div></div>
       <button class="btn btn-excel" onclick="exportFinObjeciones()">⬇ Excel</button>
@@ -4178,11 +4191,11 @@ function viewFinanciador_ResumenObjeciones() {
       <h3 class="card-title">En auditoría del ministerio</h3>
       ${enAud.length === 0 ? `<div style="color:var(--muted);padding:24px;text-align:center;">No tenés objeciones en auditoría del ministerio.</div>` : `
       <table>
-        <thead><tr><th>Factura</th><th>Hospital</th><th style="text-align:center;">Objeciones</th><th class="money-header">Monto objetado</th><th>Días al venc.</th><th></th></tr></thead>
+        <thead><tr><th>Factura</th><th>Hospital</th><th style="text-align:center;">Objeciones</th><th class="money-header">Monto objetado</th><th>Días (de 60)</th><th></th></tr></thead>
         <tbody>${enAud.map(f => `${filaOpen(f)}<td><code>${f.nro}</code></td><td>${hospCorto(f.hospital)}</td>
           <td style="text-align:center;">${objecionesDe(f).length}</td>
           <td class="money" style="color:var(--warn);font-weight:600;">${money(montoObj(f))}</td>
-          <td style="color:${diasRestantes(f.fecha) < 15 ? 'var(--danger)' : 'var(--muted)'};font-weight:600;">${diasRestantes(f.fecha)}</td>
+          ${tdDiasVenc(f)}
           <td style="text-align:right;"><button class="btn btn-secondary btn-sm" data-open-fact-fin="${f.nro}">Ver →</button></td></tr>`).join('')}</tbody>
       </table>`}
     </div>
@@ -4227,10 +4240,10 @@ function viewFinanciador_ResumenObjeciones() {
 window.exportFinObjeciones = function() {
   const mis = state.facturas.filter(f => f.financiador === "F001" && objecionesDe(f).length);
   const donde = { esperando_auditoria: "Auditoría del ministerio", esperando_hospital: "Hospital", esperando_financiador: "Esperan mi respuesta" };
-  const rows = [["Factura", "Hospital", "Objeciones", "Monto objetado", "En debate", "Situación / pelota en", "Días al venc."]];
+  const rows = [["Factura", "Hospital", "Objeciones", "Monto objetado", "En debate", "Situación / pelota en", "Días transcurridos"]];
   mis.forEach(f => rows.push([f.nro, hospNombre(f.hospital), objecionesDe(f).length,
     objecionesDe(f).reduce((s, o) => s + (o.monto || 0), 0), montoEnDebate(f) || f.montoDebate || 0,
-    planteosAbiertos(f).length === 0 ? "Conciliada" : (donde[f.estado] || f.estado), diasRestantes(f.fecha)]));
+    planteosAbiertos(f).length === 0 ? "Conciliada" : (donde[f.estado] || f.estado), diasTranscurridos(f.fecha)]));
   exportCSV("resumen_objeciones.csv", rows);
 };
 
@@ -4509,7 +4522,7 @@ function kpisMinisterio() {
     if (f.estado === "judicializada") k.judicializadas++;
     if (f.estado === "esperando_auditoria") { k.espAud++; k.espAudMonto += (f.montoDebate || s); }
     const dias = diasRestantes(f.fecha);
-    if (dias > 0 && dias <= 15 && !esMorosa(f) && f.estado !== "en_cola") { k.porVencer++; k.porVencerMonto += s; }
+    if (dias >= 0 && dias <= 15 && !esMorosa(f) && f.estado !== "en_cola") { k.porVencer++; k.porVencerMonto += s; }
   });
   return k;
 }
@@ -4527,7 +4540,7 @@ function agruparMinisterioPor(dim) { // dim = "financiador" | "hospital"
     if (f.estado === "esperando_hospital") d.espHosp++;
     if (esMorosa(f)) d.morosas++;
     const dias = diasRestantes(f.fecha);
-    if (dias > 0 && dias <= 15 && !esMorosa(f)) d.porVencer++;
+    if (dias >= 0 && dias <= 15 && !esMorosa(f)) d.porVencer++;
   });
   return g;
 }
@@ -4716,7 +4729,7 @@ function viewMinisterio_DetalleActor(dim, id) {
         <thead><tr><th>Factura</th><th>${otherLabel}</th><th>Emisión</th><th>Estado</th><th>Días</th><th class="money-header">Monto</th></tr></thead>
         <tbody>${facts.map(f => `<tr>
           <td><code>${f.nro}</code></td><td>${otherFn(f)}</td><td>${f.fecha}</td><td>${chip(f.estado)}</td>
-          <td style="color:${diasRestantes(f.fecha)<15?'var(--danger)':'var(--muted)'};font-weight:600;">${diasRestantes(f.fecha)}</td>
+          ${tdDiasVenc(f)}
           <td class="money">${money(f.monto)}</td>
         </tr>`).join('')}</tbody>
       </table>
@@ -5158,7 +5171,7 @@ function viewMinisterio_Notificadas() {
 window.exportMinNotificadas = function() {
   const n = facturasNotifFiltradas();
   const rows = [["Factura","ID notificación","Hospital","Financiador","Emisión","Días","Estado","Monto"]];
-  n.forEach(f => rows.push([f.nro, idNotifDe(f), hospNombre(f.hospital), finNombre(f.financiador), f.fecha, diasRestantes(f.fecha), f.estado, f.monto]));
+  n.forEach(f => rows.push([f.nro, idNotifDe(f), hospNombre(f.hospital), finNombre(f.financiador), f.fecha, diasTranscurridos(f.fecha), f.estado, f.monto]));
   exportCSV("facturas_notificadas.csv", rows);
 };
 /* Extender plazo de objeción (1.2) — el ministerio amplía, por caso, la ventana de 15 días para abrir
@@ -5210,7 +5223,7 @@ function viewMinisterio_Auditoria() {
     const t = state.threads[f.nro] || []; const last = t[t.length-1];
     return `<tr class="clickable" data-open-fact-aud="${f.nro}"><td><code>${f.nro}</code></td><td>${hospCorto(f.hospital)}</td><td>${finNombre(f.financiador)}</td><td>${pelota}</td>
       <td class="money" style="color:var(--warn);font-weight:600;">${money(debate(f))}</td>
-      <td style="color:${diasRestantes(f.fecha)<15?'var(--danger)':'var(--muted)'};font-weight:600;">${diasRestantes(f.fecha)}</td>
+      ${tdDiasVenc(f)}
       <td style="font-size:12px;color:var(--muted);">${last ? last.nombre+' — '+last.when : '—'}</td></tr>`;
   };
   return `<div class="page-header">
@@ -5237,7 +5250,7 @@ function viewMinisterio_Auditoria() {
             <td><code>${f.nro}</code></td><td>${hospCorto(f.hospital)}</td><td>${finNombre(f.financiador)}</td>
             <td style="text-align:center;">${objs.length || 1}</td>
             <td class="money" style="color:var(--warn);font-weight:600;">${money(debate(f))}</td>
-            <td style="color:${diasRestantes(f.fecha)<15?'var(--danger)':'var(--muted)'};font-weight:600;">${diasRestantes(f.fecha)}</td>
+            ${tdDiasVenc(f)}
             <td style="text-align:right;"><button class="btn btn-primary btn-sm" data-open-fact-min="${f.nro}">Revisar y resolver →</button></td>
           </tr>`;
         }).join('')}</tbody>
@@ -5273,7 +5286,7 @@ window.exportMinAuditoria = function() {
   const facts = state.facturas.filter(f => ["esperando_auditoria","esperando_hospital","esperando_financiador"].includes(f.estado));
   const rows = [["Factura","Hospital","Financiador","Pelota en","Planteos","En debate","Días"]];
   const donde = { esperando_auditoria: "Auditoría", esperando_hospital: "Hospital", esperando_financiador: "Financiador" };
-  facts.forEach(f => rows.push([f.nro, hospNombre(f.hospital), finNombre(f.financiador), donde[f.estado], objecionesDe(f).length, montoEnDebate(f) || f.montoDebate || 0, diasRestantes(f.fecha)]));
+  facts.forEach(f => rows.push([f.nro, hospNombre(f.hospital), finNombre(f.financiador), donde[f.estado], objecionesDe(f).length, montoEnDebate(f) || f.montoDebate || 0, diasTranscurridos(f.fecha)]));
   exportCSV("auditoria_central.csv", rows);
 };
 
@@ -5319,7 +5332,7 @@ function viewMinisterio_DetalleFactura(nro) {
             <div><span style="color:var(--muted);">Emisión:</span> ${f.fechaEmision}</div>
             <div><span style="color:var(--muted);">Notificación:</span> ${f.fecha}</div>
             <div><span style="color:var(--muted);">Vencimiento:</span> ${vence}</div>
-            <div><span style="color:var(--muted);">Días restantes:</span> <strong style="color:${diasRestantes(f.fecha)<15?'var(--danger)':'var(--text)'};">${diasRestantes(f.fecha)}</strong></div>
+            <div><span style="color:var(--muted);">Días transcurridos:</span> <strong style="color:${diasTranscurridos(f.fecha)>45?'var(--danger)':'var(--text)'};">${diasTranscurridos(f.fecha)} / 60</strong></div>
             <div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border);">
               <div><span style="color:var(--muted);">Monto:</span> <strong>${money(f.monto)}</strong></div>
               ${f.montoPagado ? `<div><span style="color:var(--muted);">Pagado:</span> <strong style="color:var(--success);">${money(f.montoPagado)}</strong></div>` : ''}
@@ -7377,7 +7390,7 @@ window.renderFacturasPago = function() {
         return `<div class="cat-item">
           <label class="cat-header">
             <input type="checkbox" class="pago-check" data-nro="${f.nro}" data-saldo="${s}">
-            <span style="flex:1;"><code>${f.nro}</code> ${chip(f.estado)}${esMorosa(f) ? '' : ` <span style="font-size:11px;color:var(--muted);">${diasRestantes(f.fecha)} días</span>`}</span>
+            <span style="flex:1;"><code>${f.nro}</code> ${chip(f.estado)}${esMorosa(f) ? '' : ` <span style="font-size:11px;color:var(--muted);">día ${diasTranscurridos(f.fecha)} / 60</span>`}</span>
             <span style="font-family:monospace;font-size:12px;">${debate > 0 ? `Cobrable ${money(cobrable)}` : `Saldo ${money(s)}`}</span>
           </label>
           <div class="cat-body">
